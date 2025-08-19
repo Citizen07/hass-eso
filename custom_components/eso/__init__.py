@@ -275,7 +275,7 @@ async def _async_generate_price_dict(
         time_from: datetime,
         time_to: datetime
 ) -> dict:
-    stats = await get_instance(hass).async_add_executor_job(
+    state_stats = await get_instance(hass).async_add_executor_job(
         statistics_during_period,
         hass,
         time_from,
@@ -283,20 +283,40 @@ async def _async_generate_price_dict(
         {obj[CONF_PRICE_ENTITY]},
         "hour",
         None,
-        {"state"},
+        {"state", "min", "max", "mean"},
     )
 
-    price_stats = stats.get(obj[CONF_PRICE_ENTITY])
+    price_stats = state_stats.get(obj[CONF_PRICE_ENTITY])
 
     if price_stats is None:
         _LOGGER.warning(
-            "No price statistics for %s between %s and %s",
+            "No price statistics (state) for %s between %s and %s",
             obj[CONF_PRICE_ENTITY],
             time_from.isoformat(),
             time_to.isoformat(),
         )
-
-        return {}
+        
+        mean_stats = await get_instance(hass).async_add_executor_job(
+            statistics_during_period,
+            hass,
+            time_from,
+            time_to,
+            {obj[CONF_PRICE_ENTITY]},
+            "hour",
+            None,
+            {"min", "max", "mean"},
+        )
+        
+        price_stats = state_stats.get(obj[CONF_PRICE_ENTITY])
+        
+        if price_stats is None:
+            _LOGGER.warning(
+                "No price statistics (mean) for %s between %s and %s",
+                obj[CONF_PRICE_ENTITY],
+                time_from.isoformat(),
+                time_to.isoformat(),
+            )
+            return {}
 
     _LOGGER.debug(
         "Retrieving price statistics for %s between %s and %s: %s",
@@ -308,6 +328,18 @@ async def _async_generate_price_dict(
 
     prices = {}
     for rec in price_stats:
-        prices[rec["start"]] = rec["state"]
+        # if state is present and not None, use it
+        if rec.get("state") is not None:
+            prices[rec["start"]] = rec["state"]
+        else:
+            # choose between min and max depending on closeness to mean
+            mean_val = rec["mean"]
+            min_val = rec["min"]
+            max_val = rec["max"]
 
+            if abs(mean_val - min_val) <= abs(mean_val - max_val):
+                prices[rec["start"]] = min_val
+            else:
+                prices[rec["start"]] = max_val
+                
     return prices
